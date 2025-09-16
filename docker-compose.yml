@@ -1,0 +1,15 @@
+
+services:
+  app:
+    build: ./app
+    container_name: convertidor_mp3_app
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    volumes:
+      - /var/lib/convertidor_mp3/media/:/app/media
+    restart: unless-stopped
+
+volumes:
+  media_data:
