@@ -95,19 +95,26 @@ async def telegram_webhook(token: str, request: Request, background_tasks: Backg
     text = message.get("text", "")
     logging.info("Mensaje recibido chat_id=%s texto=%r", chat_id, text)
 
-    await tg_send_message(chat_id, "Procesando tu solicitud...")
+    await tg_send_message(chat_id, "🎵 Descargando...")
 
-    yt_regex = r"(https?://)?(www\.)?(youtube\.com|youtu\.be)/[^\s]+"
-    match = re.search(yt_regex, text)
+    # Acepta cualquier URL, luego filtra por YouTube
+    url_regex = r"(https?://[^\s]+)"
+    match = re.search(url_regex, text)
     if not match:
-        logging.info("No se detectó URL de YouTube válida en el texto: %r", text)
-        await tg_send_message(chat_id, "No se encontró una URL de YouTube válida.")
+        logging.info("No se detectó URL en el texto: %r", text)
+        await tg_send_message(chat_id, "❌ No encontré ningún enlace.")
         return JSONResponse({"ok": True})
 
-    yt_url = match.group(0)
-    # Normaliza la URL para evitar parámetros de playlist/radio que a veces rompen la descarga
-    yt_url = normalize_youtube_url(yt_url)
-    logging.info("URL de YouTube detectada: %s", yt_url)
+    raw_url = match.group(0)
+    logging.info("URL detectada: %s", raw_url)
+    
+    if not ("youtube.com" in raw_url or "youtu.be" in raw_url or "music.youtube.com" in raw_url):
+        logging.info("URL no es de YouTube: %s", raw_url)
+        await tg_send_message(chat_id, "❌ Solo acepto enlaces de YouTube.")
+        return JSONResponse({"ok": True})
+
+    yt_url = normalize_youtube_url(raw_url)
+    logging.info("URL normalizada: %s", yt_url)
 
     background_tasks.add_task(process_youtube, yt_url, chat_id)
     logging.info("Tarea de procesamiento encolada para chat_id=%s", chat_id)
@@ -128,22 +135,17 @@ async def process_youtube(yt_url: str, chat_id: int):
         if size_mb < MAX_TELEGRAM_MB:
             logging.info("Enviando documento por Telegram (chat_id=%s)", chat_id)
             await tg_send_document(chat_id, file_path, filename)
-            await tg_send_message(chat_id, "¡Listo! Aquí tienes tu MP3.")
+            await tg_send_message(chat_id, "✅ ¡Listo!")
         else:
             download_url = f"{DOWNLOAD_BASE_URL}/{filename}"
             logging.info("Archivo supera límite (%s MB). Enviando enlace: %s", size_mb, download_url)
             await tg_send_message(
                 chat_id,
-                f"El archivo es grande (≈{size_mb}MB). Descárgalo aquí: {download_url}"
+                f"📁 Archivo grande ({size_mb:.1f}MB)\n{download_url}"
             )
     except Exception as e:
-        logging.exception("Error en proceso de conversión")
-        msg = str(e)
-        # Mensaje más amigable si es un error de formatos no disponibles
-        if "Requested format is not available" in msg:
-            await tg_send_message(chat_id, "No se pudo descargar el audio (formatos no disponibles). Intenta con otra URL o reintenta más tarde.")
-        else:
-            await tg_send_message(chat_id, f"Ocurrió un error al convertir: {e}")
+        logging.exception("Error en proceso de conversión para chat_id=%s url=%s: %s", chat_id, yt_url, str(e))
+        await tg_send_message(chat_id, "❌ Error al procesar el video.")
 
 
 # --- Descargas ---
@@ -163,14 +165,21 @@ async def root():
 
 # --- Helpers ---
 def normalize_youtube_url(url: str) -> str:
-    """Convierte una URL de YouTube a forma canónica https://www.youtube.com/watch?v=VIDEOID
-    Elimina parámetros de playlist/radio para mejorar la estabilidad de yt-dlp.
+    """
+    Devuelve forma canónica https://www.youtube.com/watch?v=VIDEOID
+    Soporta shorts, youtu.be, music.youtube.com y elimina parámetros que
+    causan problemas (playlist radio, index, t, start, list, etc.)
     """
     try:
-        # Extrae el ID del video (11 caracteres)
-        m = re.search(r"(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})", url)
+        # Shorts
+        m = re.search(r"youtube\.com/shorts/([A-Za-z0-9_-]{11})", url)
         if m:
             return f"https://www.youtube.com/watch?v={m.group(1)}"
+        # Standard or youtu.be
+        m = re.search(r"(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})", url)
+        if m:
+            vid = m.group(1)
+            return f"https://www.youtube.com/watch?v={vid}"
     except Exception:
         pass
     return url
